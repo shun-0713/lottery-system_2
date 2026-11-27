@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#173b66">
+<title>抽選大会</title>
+<style>
+:root{font-family:system-ui,-apple-system,"Yu Gothic",Meiryo,sans-serif;color:#172033;background:#f2f5f9}
+*{box-sizing:border-box}body{margin:0}header{background:#173b66;color:#fff;text-align:center;padding:22px 16px;font-size:clamp(22px,3vw,30px);font-weight:800;letter-spacing:.04em}
+main{max-width:1250px;margin:26px auto;padding:0 18px}.layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr);gap:20px}
+.panel{background:#fff;border-radius:16px;padding:24px;box-shadow:0 4px 18px #17203312;min-width:0}
+h2{font-size:19px;margin:0 0 18px;padding-bottom:12px;border-bottom:1px solid #e4eaf1}
+.upload{background:#f7f9fc;border:2px dashed #b7c4d4;border-radius:12px;padding:18px;text-align:center}
+.upload p{margin:0 0 12px;font-weight:700}.upload input{max-width:100%}
+.hint{font-size:12px;color:#66758a;margin:10px 0 0}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
+.stat{background:#eef3f9;border-radius:12px;padding:14px;text-align:center}.stat-label{font-size:13px;color:#65758b}.stat-value{font-size:30px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums}
+.result{background:#f0f6ff;border:1px solid #c8dcf7;border-radius:14px;padding:25px 12px;text-align:center;margin:18px 0}
+.result-label{font-size:15px;color:#52677e}.winner{font-size:clamp(56px,10vw,88px);line-height:1.15;font-weight:850;color:#174f91;margin:12px 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.draw-count{font-size:18px;font-weight:750}.buttons{display:flex;gap:12px;margin-top:18px}
+button{border:0;border-radius:10px;padding:15px 18px;font-size:16px;font-weight:750;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}#drawButton{flex:2;background:#17643c;color:#fff}#drawButton:not(:disabled):hover{background:#104c2d}#resetButton{flex:1;background:#e7ebf1;color:#273449}
+.status{font-size:13px;color:#586a80;min-height:20px;margin-top:13px}.status.error{color:#b42318}
+.legend{font-size:12px;color:#68788c;margin:-6px 0 12px}
+.number-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:8px;max-height:520px;overflow:auto;padding:3px}
+.number{padding:10px 4px;text-align:center;border-radius:8px;background:#edf1f6;font-weight:750;font-variant-numeric:tabular-nums}
+.number.selected{background:#e0e5eb;color:#8491a0;text-decoration:line-through}.number.latest{background:#d8f3e1;color:#17643c;outline:2px solid #43a36c;text-decoration:none}
+.history{margin-top:24px}.history-list{max-height:190px;overflow:auto}.history-item{display:flex;justify-content:space-between;gap:12px;padding:9px 4px;border-bottom:1px solid #edf0f4}
+.empty{color:#8390a1;font-size:14px;padding:12px 2px}
+@media(max-width:760px){main{margin:16px auto}.layout{grid-template-columns:1fr}.panel{padding:19px}.number-list{max-height:360px}}
+</style>
+</head>
+<body>
+<header>抽選大会</header>
+<main>
+<div class="layout">
+<section class="panel">
+<h2>抽選画面</h2>
+<div class="upload">
+<p>参加者番号CSV</p>
+<input type="file" id="csvFile" accept=".csv,text/csv">
+<div class="hint">GitHub上の participants.csv を自動読み込みします。必要に応じて手動アップロードもできます。</div>
+</div>
+<div class="stats">
+<div class="stat"><div class="stat-label">参加者数</div><div class="stat-value" id="totalCount">0</div></div>
+<div class="stat"><div class="stat-label">残り人数</div><div class="stat-value" id="remainingCount">0</div></div>
+</div>
+<div class="result" aria-live="polite">
+<div class="result-label">今回の当選番号</div>
+<div class="winner" id="winner">---</div>
+<div class="draw-count" id="drawCount">まだ抽選されていません</div>
+</div>
+<div class="buttons">
+<button id="drawButton" disabled>抽選する</button>
+<button id="resetButton" disabled>リセット</button>
+</div>
+<div class="status" id="statusMessage" role="status">参加者リストを読み込んでいます...</div>
+<div class="history">
+<h2>当選履歴</h2>
+<div class="history-list" id="historyList"><div class="empty">まだ当選者はいません。</div></div>
+</div>
+</section>
+<section class="panel">
+<h2>参加者番号一覧</h2>
+<div class="legend">通常：抽選対象　／　緑色：直近の当選者　／　灰色：当選済み</div>
+<div id="numberList" class="number-list"><div class="empty">読み込み中...</div></div>
+</section>
+</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const csvFile = $("csvFile");
+const drawButton = $("drawButton");
+const resetButton = $("resetButton");
+let participants = [];
+let winners = [];
+let hasDrawn = false;
+
+function parseCSV(text) {
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      if (quoted && text[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (c === "," && !quoted) {
+      row.push(cell.trim()); cell = "";
+    } else if ((c === "\n" || c === "\r") && !quoted) {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell.trim()); rows.push(row); row = []; cell = "";
+    } else cell += c;
+  }
+  if (cell.length || row.length) { row.push(cell.trim()); rows.push(row); }
+  if (quoted) throw new Error("CSVの引用符の対応が正しくありません。");
+  return rows;
+}
+
+function extractNumbers(text) {
+  const values = parseCSV(text).flat().map(v => v.trim()).filter(v => /^\\d+$/.test(v));
+  return [...new Set(values)];
+}
+
+function setStatus(message, isError = false) {
+  $("statusMessage").textContent = message;
+  $("statusMessage").classList.toggle("error", isError);
+}
+
+function importCSVText(text, sourceName) {
+  const imported = extractNumbers(text);
+  if (!imported.length) throw new Error("CSV内に数字が見つかりません。数字だけの列があるか確認してください。");
+  if (hasDrawn) throw new Error("抽選開始後はCSVを変更できません。先にリセットしてください。");
+  participants = imported;
+  winners = [];
+  $("winner").textContent = "---";
+  $("drawCount").textContent = "まだ抽選されていません";
+  drawButton.disabled = false;
+  resetButton.disabled = false;
+  csvFile.disabled = false;
+  render();
+  setStatus(`${sourceName}から${participants.length}個の番号を読み込みました。`);
+}
+
+async function loadDefaultCSV() {
+  try {
+    const response = await fetch("./participants.csv", {cache:"no-store"});
+    if (!response.ok) throw new Error(`participants.csv を取得できませんでした (HTTP ${response.status})`);
+    importCSVText(await response.text(), "GitHubのparticipants.csv");
+  } catch (error) {
+    $("numberList").innerHTML = '<div class="empty">自動読み込みできませんでした。CSVを手動で選択してください。</div>';
+    setStatus(`${error.message} 手動アップロードを利用できます。`, true);
+  }
+}
+
+csvFile.addEventListener("change", async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (hasDrawn) {
+    alert("抽選開始後はCSVを変更できません。リセットしてから変更してください。");
+    csvFile.value = "";
+    return;
+  }
+  try {
+    importCSVText(await file.text(), file.name);
+  } catch (error) {
+    setStatus(error.message, true);
+    alert(error.message);
+    csvFile.value = "";
+  }
+});
+
+function secureRandomIndex(max) {
+  if (!Number.isSafeInteger(max) || max < 1) throw new Error("抽選対象がありません。");
+  if (!window.crypto || !window.crypto.getRandomValues) {
+    throw new Error("安全な乱数機能を利用できません。HTTPSでアクセスしてください。");
+  }
+  const range = 0x100000000;
+  const limit = Math.floor(range / max) * max;
+  const buffer = new Uint32Array(1);
+  do { crypto.getRandomValues(buffer); } while (buffer[0] >= limit);
+  return buffer[0] % max;
+}
+
+drawButton.addEventListener("click", () => {
+  const remaining = participants.filter(n => !winners.includes(n));
+  if (!remaining.length) {
+    drawButton.disabled = true;
+    setStatus("全員の抽選が終了しました。");
+    return;
+  }
+  try {
+    const selected = remaining[secureRandomIndex(remaining.length)];
+    winners.push(selected);
+    hasDrawn = true;
+    $("winner").textContent = selected;
+    $("drawCount").textContent = `${winners.length}人目`;
+    csvFile.disabled = true;
+    render();
+    if (winners.length === participants.length) {
+      drawButton.disabled = true;
+      setStatus("全員の抽選が終了しました！");
+    } else {
+      setStatus(`${winners.length}人目の当選者が決まりました。CSVを変更するにはリセットしてください。`);
+    }
+  } catch (error) {
+    setStatus(error.message, true);
+    alert(error.message);
+  }
+});
+
+resetButton.addEventListener("click", () => {
+  if (winners.length && !confirm("当選履歴をすべてリセットします。よろしいですか？")) return;
+  winners = [];
+  hasDrawn = false;
+  $("winner").textContent = "---";
+  $("drawCount").textContent = "まだ抽選されていません";
+  drawButton.disabled = participants.length === 0;
+  csvFile.disabled = false;
+  render();
+  setStatus("抽選結果をリセットしました。参加者リストはそのままです。");
+});
+
+function render() {
+  $("totalCount").textContent = participants.length;
+  $("remainingCount").textContent = participants.length - winners.length;
+  $("numberList").replaceChildren();
+  if (!participants.length) {
+    $("numberList").innerHTML = '<div class="empty">CSVを読み込むと番号が表示されます。</div>';
+  } else {
+    const latest = winners[winners.length - 1];
+    participants.forEach(number => {
+      const div = document.createElement("div");
+      div.className = "number";
+      if (winners.includes(number)) div.classList.add("selected");
+      if (number === latest) {
+        div.classList.remove("selected");
+        div.classList.add("latest");
+      }
+      div.textContent = number;
+      $("numberList").appendChild(div);
+    });
+  }
+  $("historyList").replaceChildren();
+  if (!winners.length) {
+    $("historyList").innerHTML = '<div class="empty">まだ当選者はいません。</div>';
+  } else {
+    winners.forEach((number, index) => {
+      const item = document.createElement("div");
+      item.className = "history-item";
+      const label = document.createElement("span");
+      label.textContent = `${index + 1}人目`;
+      const value = document.createElement("strong");
+      value.textContent = number;
+      item.append(label, value);
+      $("historyList").appendChild(item);
+    });
+  }
+  drawButton.disabled = !participants.length || winners.length === participants.length;
+  resetButton.disabled = !participants.length;
+}
+
+loadDefaultCSV();
+</script>
+</body>
+</html>
